@@ -11,6 +11,52 @@ from clickwheel.ipod.itunesdb_writer import TrackInfo, write_itunesdb
 logger = logging.getLogger(__name__)
 
 
+class _DropSysInfoAuthorityWarning(logging.Filter):
+    """`enrich()` ends by writing what it found back to SysInfo through
+    iOpenPod's `sysinfo_authority` module, which isn't vendored. That step
+    always fails here, which is fine (clickwheel shouldn't rewrite SysInfo),
+    but it would log a warning on every sync. Drop only that message."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not record.getMessage().startswith(
+            "enrich: SysInfo authority update failed"
+        )
+
+
+logging.getLogger("clickwheel.ipod.device_info").addFilter(
+    _DropSysInfoAuthorityWarning()
+)
+
+
+def _register_ipod(ipod_mount: Path) -> None:
+    """Identify the connected iPod for the vendored iTunesDB/ArtworkDB writers.
+
+    The writers read the model (database settings, artwork thumbnail sizes)
+    and checksum inputs from device_info's current-device store. iOpenPod's
+    app fills that store from its device scanner, which isn't vendored, so
+    nothing filled it and the writers always used iPod Classic defaults: a
+    5G/5.5G iPod or a nano ignores artwork in Classic sizes. `enrich()`
+    reads SysInfo, SysInfoExtended and any existing ArtworkDB. The device
+    is registered again on every write, so a swapped iPod never inherits
+    the previous one's details.
+    """
+    from clickwheel.ipod.device_info import (
+        DeviceInfo,
+        clear_current_device,
+        enrich,
+        set_current_device,
+    )
+
+    info = DeviceInfo(path=str(ipod_mount))
+    try:
+        enrich(info)
+    except Exception:
+        logger.exception("Couldn't identify the iPod; using iPod Classic defaults")
+        clear_current_device()
+        return
+    set_current_device(info)
+
+
 def track_to_trackinfo(track: dict, ipod_filename: str) -> TrackInfo:
     """Convert a clickwheel DB track dict to an iTunesDB TrackInfo."""
     fmt = (track.get("format") or "mp3").lower()
@@ -365,6 +411,8 @@ def write_ipod_db(
         )
 
     all_playlists = new_playlist_infos + preserved_playlist_infos
+
+    _register_ipod(ipod_mount)
 
     try:
         return write_itunesdb(

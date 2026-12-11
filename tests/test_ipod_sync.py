@@ -12,6 +12,8 @@ this test screams.
 
 from __future__ import annotations
 
+import pytest
+
 from clickwheel.ipod import sync as sync_module
 
 
@@ -378,3 +380,73 @@ def test_sync_playlist_with_description_unaffected(tmp_path, monkeypatch):
     db.close()
 
     assert result.library_updated is True
+
+
+# ---------------------------------------------------------------------------
+# Identifying the iPod for the vendored writers
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def fake_ipod(tmp_path, monkeypatch):
+    """An iPod mount whose SysInfo the test fills in. Stubs the iTunesDB
+    read/write and records the registered device as write_itunesdb sees it.
+    Clears the device store afterwards."""
+    from clickwheel.ipod.device_info import clear_current_device, get_current_device
+
+    device_dir = tmp_path / "iPod_Control" / "Device"
+    device_dir.mkdir(parents=True)
+    seen: list[dict] = []
+
+    def fake_write_itunesdb(ipod_path, tracks, **kwargs):
+        dev = get_current_device()
+        seen.append(
+            {
+                "model": dev.model_number if dev else None,
+                "generation": dev.generation if dev else None,
+                "art_formats": sorted(dev.artwork_formats) if dev else None,
+            }
+        )
+        return True
+
+    monkeypatch.setattr("clickwheel.ipod.read_ipod", lambda mount: {"mhlt": []})
+    monkeypatch.setattr(sync_module, "write_itunesdb", fake_write_itunesdb)
+
+    def sync(sysinfo: str) -> dict:
+        (device_dir / "SysInfo").write_text(sysinfo)
+        track = {"path": "/music/a.mp3", "title": "A", "format": "mp3"}
+        assert sync_module.write_ipod_db(tmp_path, [(track, "F00/a.mp3")])
+        return seen[-1]
+
+    yield sync
+    clear_current_device()
+
+
+def test_write_ipod_db_identifies_ipod_from_sysinfo(fake_ipod):
+    """A 5.5G iPod (SysInfo writes its model as xA450) gets its own
+    thumbnail formats, not the iPod Classic ones it ignores."""
+    seen = fake_ipod("ModelNumStr: xA450\n")
+
+    assert seen == {
+        "model": "MA450",
+        "generation": "5.5th Gen",
+        "art_formats": [1028, 1029],
+    }
+
+
+def test_write_ipod_db_unknown_ipod_keeps_defaults(fake_ipod):
+    """With no model to go on, the registered device carries no model or
+    art formats, so the writers keep their iPod Classic defaults; nothing
+    is carried over from a previously synced iPod."""
+    fake_ipod("ModelNumStr: xA450\n")
+    seen = fake_ipod("")
+
+    assert seen == {"model": "", "generation": "", "art_formats": []}
+
+
+def test_write_ipod_db_hides_sysinfo_writeback_warning(fake_ipod, caplog):
+    """enrich()'s SysInfo write-back needs a module that isn't vendored, so
+    it always fails; that expected failure isn't logged on every sync."""
+    fake_ipod("ModelNumStr: xA450\n")
+
+    assert not [r for r in caplog.records if "SysInfo authority" in r.getMessage()]
