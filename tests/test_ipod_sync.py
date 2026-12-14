@@ -15,6 +15,32 @@ from __future__ import annotations
 from clickwheel.ipod import sync as sync_module
 
 
+def test_track_to_trackinfo_reads_compilation_tag(tmp_path):
+    """New tracks carry the file's compilation tag into the iTunesDB."""
+    from mutagen.id3 import ID3, TCMP, TXXX
+
+    frames = {
+        "tcmp": TCMP(encoding=3, text="1"),
+        # What ffmpeg writes when converting a FLAC tagged COMPILATION=1.
+        "txxx": TXXX(encoding=3, desc="COMPILATION", text="1"),
+        "none": None,
+    }
+    flags = {}
+    for name, frame in frames.items():
+        path = tmp_path / f"{name}.mp3"
+        path.write_bytes((b"\xff\xfb\x90\x00" + bytes(413)) * 10)
+        tags = ID3()
+        if frame is not None:
+            tags.add(frame)
+        tags.save(str(path))
+        track = {"path": str(path), "format": "mp3"}
+        flags[name] = sync_module.track_to_trackinfo(track, "F00/x.mp3").compilation
+
+    assert flags == {"tcmp": True, "txxx": True, "none": False}
+    missing = {"path": str(tmp_path / "gone.mp3"), "format": "mp3"}
+    assert sync_module.track_to_trackinfo(missing, "F00/x.mp3").compilation is False
+
+
 def test_existing_track_to_trackinfo_round_trips_state(monkeypatch):
     """Helper preserves play counts, dates, dbid — fields users care about."""
     src = {

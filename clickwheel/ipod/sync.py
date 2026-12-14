@@ -32,7 +32,31 @@ def track_to_trackinfo(track: dict, ipod_filename: str) -> TrackInfo:
         year=track.get("year") or 0,
         track_number=track.get("track_number") or 0,
         disc_number=track.get("disc_number") or 1,
+        compilation=_is_compilation(track.get("path")),
     )
+
+
+def _is_compilation(path: str | None) -> bool:
+    """True if the file is tagged as part of a compilation, which lets the
+    iPod keep its performers out of the Artists menu. Reads ID3 TCMP (or the
+    TXXX:COMPILATION frame ffmpeg writes when converting a FLAC), MP4 cpil,
+    and the Vorbis COMPILATION comment.
+    """
+    from mutagen import File as MutagenFile
+
+    try:
+        tags = MutagenFile(path).tags if path else None
+    except Exception:
+        return False
+    if not tags:
+        return False
+    for key in ("TCMP", "TXXX:COMPILATION", "cpil", "COMPILATION"):
+        if key in tags:
+            value = getattr(tags[key], "text", tags[key])
+            if isinstance(value, list):
+                value = value[0] if value else ""
+            return str(value).strip().lower() in ("1", "true", "yes")
+    return False
 
 
 def copy_tracks_to_ipod(
