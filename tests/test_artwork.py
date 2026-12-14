@@ -253,6 +253,39 @@ def test_write_album_metadata_flac_skips_existing_art(tmp_path):
     assert len(FLAC(str(f)).pictures) == 1
 
 
+def test_write_album_metadata_replaces_empty_cover(tmp_path):
+    """An empty picture frame counts as no cover, so `fix` can replace it."""
+    from mutagen.flac import FLAC, Picture
+    from mutagen.id3 import APIC, ID3
+
+    mp3 = tmp_path / "track.mp3"
+    mp3.write_bytes(b"")
+    tags = ID3()
+    tags.add(APIC(encoding=3, mime="image/jpeg", type=3, desc="", data=b""))
+    tags.save(str(mp3))
+    assert write_album_metadata(mp3, art=_TINY_JPEG) == (True, False)
+    assert [f.data for f in ID3(str(mp3)).getall("APIC")] == [_TINY_JPEG]
+
+    flac_path = tmp_path / "track.flac"
+    _empty_flac(flac_path)
+    flac = FLAC(str(flac_path))
+    flac.add_picture(Picture())  # no image data
+    flac.save()
+    assert write_album_metadata(flac_path, art=_TINY_JPEG) == (True, False)
+    assert [p.data for p in FLAC(str(flac_path)).pictures] == [_TINY_JPEG]
+
+
+def test_write_album_metadata_ignores_art_that_is_not_an_image(tmp_path):
+    """Plex serves 4 zero bytes as the cover of an album whose files have a
+    broken embedded cover. That must not be embedded."""
+    from mutagen.id3 import ID3
+
+    f = tmp_path / "track.mp3"
+    f.write_bytes(b"")
+    assert write_album_metadata(f, art=bytes(4), year=1985) == (False, True)
+    assert ID3(str(f)).getall("APIC") == []
+
+
 def test_image_dimensions_skips_jpeg_fill_bytes():
     """JPEG allows extra 0xFF fill bytes before a marker."""
     from clickwheel.library import _image_dimensions

@@ -174,17 +174,28 @@ def _jpeg_dimensions(data: bytes) -> dict | None:
 
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_IMAGE_MAGICS = (b"\xff\xd8\xff", _PNG_MAGIC, b"GIF8", b"BM")
+
+
+def _is_image(data: bytes) -> bool:
+    """True if cover `data` looks like an image. Some taggers leave an empty
+    picture frame; a cover like that counts as no cover."""
+    return data.startswith(_IMAGE_MAGICS)
 
 
 def write_album_metadata(
     path: Path, *, art: bytes | None = None, year: int | None = None
 ) -> tuple[bool, bool]:
-    """Embed front-cover `art` (only when the file has none) and/or set the
-    release `year` on a track, in place.
+    """Embed front-cover `art` (only when it is an image and the file has no
+    usable cover) and/or set the release `year` on a track, in place.
 
     Returns (art_embedded, year_set). MP3, MP4/M4A and FLAC are supported;
     other formats are skipped and return (False, False).
     """
+    if art is not None and not _is_image(art):
+        # e.g. the 4 zero bytes Plex serves as the cover of an album whose
+        # files have a broken embedded cover
+        art = None
     suffix = path.suffix.lower()
     if suffix == ".mp3":
         return _write_mp3_metadata(path, art, year)
@@ -202,7 +213,8 @@ def _write_flac_metadata(
 
     flac = FLAC(str(path))
     art_done = year_done = False
-    if art and not flac.pictures:
+    if art and not any(_is_image(p.data) for p in flac.pictures):
+        flac.clear_pictures()  # drop any broken ones
         pic = Picture()
         pic.type = 3  # front cover
         pic.mime = "image/png" if art[:8] == _PNG_MAGIC else "image/jpeg"
@@ -234,7 +246,8 @@ def _write_mp3_metadata(
         tags = ID3()
 
     art_done = year_done = False
-    if art and not any(k.startswith("APIC") for k in tags):
+    if art and not any(_is_image(tags[k].data) for k in tags if k.startswith("APIC")):
+        tags.delall("APIC")  # drop any broken ones
         mime = "image/png" if art[:8] == _PNG_MAGIC else "image/jpeg"
         tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=art))
         art_done = True
@@ -259,7 +272,7 @@ def _write_mp4_metadata(
     assert tags is not None  # add_tags() above guarantees a tag block
 
     art_done = year_done = False
-    if art and "covr" not in tags:
+    if art and not any(_is_image(bytes(c)) for c in tags.get("covr", [])):
         fmt = MP4Cover.FORMAT_PNG if art[:8] == _PNG_MAGIC else MP4Cover.FORMAT_JPEG
         tags["covr"] = [MP4Cover(art, imageformat=fmt)]
         art_done = True
